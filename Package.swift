@@ -1,4 +1,8 @@
 // swift-tools-version:5.9
+
+// GENERATED for the 1.2.0 release by scripts/build-release.sh — do not edit, and do
+// not commit it to a branch: it exists only on the release tag. The branches keep the local
+// binaryTarget so day-to-day development builds against the XCFramework on disk.
 import PackageDescription
 
 let package = Package(
@@ -20,7 +24,8 @@ let package = Package(
         // KMP binary produced by scripts/build-xcframework.sh (git-ignored).
         .binaryTarget(
             name: "HiPayPayments",
-            path: "HiPayPayments.xcframework"
+            url: "https://github.com/hipay/hipay-payments-sdk-ios/releases/download/1.2.0/HiPayPayments.xcframework.zip",
+            checksum: "8a66e4b996b279656e1b29139f5f307996c488f577091c4dc7933ae51cfdf9d0"
         ),
         .target(
             name: "HiPayCore",
