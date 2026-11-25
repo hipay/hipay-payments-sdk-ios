@@ -191,8 +191,8 @@ public enum HiPayApplePaySubscriptionOutcome: Sendable {
     case accepted(transaction: HiPayTransaction, mandate: HiPayRecurringMandate, amountDue: String, currency: String)
     /// The issuer refused the first payment; no mandate.
     case declined(HiPayTransaction)
-    /// Not yet known: the gateway reported pending, or the order response was lost or came too late
-    /// (no transaction then). The customer may have been charged: do not pay again, let the backend
+    /// Not yet known: the gateway reported pending, or the order response was lost, came too late, was a
+    /// server error or could not be read (no transaction then). The customer may have been charged: do not pay again, let the backend
     /// reconcile on `orderId` with the mandate.
     case pending(orderId: String, transaction: HiPayTransaction?, mandate: HiPayRecurringMandate,
                  amountDue: String, currency: String)
@@ -232,6 +232,7 @@ extension HiPayApplePayPayment {
     ///   - referenceDate: today's date as your backend states it, `YYYY-MM-DD`: the trial end and the
     ///     date checks follow it, never the device clock.
     ///   - customerCountry: the customer's ISO country, optional; it narrows the networks offered.
+    /// Call it from the Apple Pay button's tap action; the `.subscribe` button type suits it.
     @available(iOS 16.0, *)
     public static func paySubscription(
         configuration: HiPayConfiguration,
@@ -271,6 +272,7 @@ extension HiPayApplePayPayment {
     ///   - referenceDate: today's date as your backend states it, `YYYY-MM-DD`.
     ///   - countryCode: the merchant's ISO country, required by Apple Pay.
     ///   - customerCountry: the customer's ISO country, optional; it narrows the networks offered.
+    /// Call it from the Apple Pay button's tap action; the `.subscribe` button type suits it.
     @available(iOS 16.0, *)
     public static func tokenizeSubscription(
         configuration: HiPayConfiguration,
