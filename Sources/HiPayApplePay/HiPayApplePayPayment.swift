@@ -297,7 +297,8 @@ public enum HiPayApplePayPayment {
 
 // MARK: - Bridges (internal to the package, D4)
 
-private extension HiPayApplePayConfiguration {
+// Internal, not private: the subscription entry points reuse them.
+extension HiPayApplePayConfiguration {
     var kmp: HiPayApplePayConfig {
         HiPayApplePayConfig(
             merchantIdentifier: merchantIdentifier,
@@ -320,7 +321,7 @@ private extension HiPayApplePayNetwork {
     }
 }
 
-private extension HiPayApplePayOrder {
+extension HiPayApplePayOrder {
     /// Throws when `options` is rejected — the validation is the shared Kotlin one, so a wallet order
     /// and a card order refuse exactly the same inputs.
     var kmp: ApplePayOrder {
