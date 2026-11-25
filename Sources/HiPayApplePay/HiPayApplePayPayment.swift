@@ -9,7 +9,7 @@
 //  `resolveApplePayEligibility` — so the sheet behaves identically here and on Compose Multiplatform.
 //  Nothing about the flow lives in Swift: no PassKit here, no tokenization, no order building.
 //
-//  D4: merchants see only these Swift types; the Kotlin models never cross into host code.
+//  Merchants see only these Swift types; the Kotlin models never cross into host code.
 //
 
 import Foundation
@@ -295,7 +295,7 @@ public enum HiPayApplePayPayment {
     }
 }
 
-// MARK: - Bridges (internal to the package, D4)
+// MARK: - Bridges (internal: integrators only ever see the Swift types above)
 
 // Internal, not private: the subscription entry points reuse them.
 extension HiPayApplePayConfiguration {

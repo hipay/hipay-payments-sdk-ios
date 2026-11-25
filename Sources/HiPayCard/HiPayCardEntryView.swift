@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import HiPayPayments
 
-/// Embeddable card-entry component (FR11b): the host drops this view into
+/// Embeddable card-entry component: the host drops this view into
 /// its own screen; card data never leaves it (the paired
 /// `HiPayCardEntryController` exposes only `pay()`/`tokenize()` and `canPay`).
 ///

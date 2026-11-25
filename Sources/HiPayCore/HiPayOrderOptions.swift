@@ -70,7 +70,7 @@ public struct HiPayOrderOptions: Sendable {
     ///
     /// `package`, not `internal`: the Apple Pay module needs it to attach options to a wallet order,
     /// and not `public`, because that would put the Kotlin `OrderOptions` type in the surface
-    /// merchants see (D4 — the KMP models never cross into host code).
+    /// merchants see (the KMP models never cross into host code).
     package var kmp: OrderOptions {
         get throws {
             let builder = OrderOptions.Builder()

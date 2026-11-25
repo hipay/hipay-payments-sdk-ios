@@ -1,7 +1,7 @@
 import Foundation
 import HiPayPayments
 
-/// Headless payment facade (D4): order creation and transaction fetch.
+/// Headless payment facade: order creation and transaction fetch.
 ///
 /// The optional `signature` switches authentication to the HS scheme — it is
 /// computed by YOUR BACKEND (SHA-1 of orderId+amount+currency+passphrase),
@@ -90,7 +90,7 @@ public final class HiPayPayment {
     }
 
     /// Fetches the current transaction state — the ONLY trusted way to read
-    /// the outcome after a redirect (FR9).
+    /// the outcome after a redirect.
     public func getTransaction(reference: String, signature: String? = nil) async throws -> HiPayTransaction {
         do {
             return HiPayTransaction(try await gateway.getTransaction(reference: reference, signature: signature))
