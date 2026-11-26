@@ -1292,7 +1292,7 @@ public final class HiPayCardEntryController: ObservableObject {
     private static func openStrictRecoveryStore(_ config: HiPayConfig) async -> PendingPaymentStore {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(returning: IosPendingPaymentStoreKt.createPendingPaymentStore(
+                continuation.resume(returning: IosPendingPaymentStoreKt.openPendingPaymentStore(
                     config: config,
                     pendingTtlMillis: PendingPaymentKt.DEFAULT_PENDING_PAYMENT_TTL_MILLIS,
                     resolvedTtlMillis: PendingPaymentKt.DEFAULT_RESOLVED_PAYMENT_TTL_MILLIS
