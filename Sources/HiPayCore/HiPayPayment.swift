@@ -47,6 +47,44 @@ public final class HiPayPayment {
         oneClick: Bool = false,
         options: HiPayOrderOptions? = nil
     ) async throws -> HiPayTransaction {
+        try await requestCardOrder(
+            orderId: orderId,
+            amount: amount,
+            currency: currency,
+            description: description,
+            language: language,
+            cardToken: cardToken,
+            paymentProduct: paymentProduct,
+            redirectScheme: redirectScheme,
+            authenticationIndicator: authenticationIndicator,
+            signature: signature,
+            customer: customer,
+            shipping: shipping,
+            oneClick: oneClick,
+            options: options,
+            operation: .sale
+        )
+    }
+
+    /// The same order with its `operation`: the card controller's `authorize(...)` places an
+    /// `Authorization` through it.
+    package func requestCardOrder(
+        orderId: String,
+        amount: String,
+        currency: String,
+        description: String,
+        language: String,
+        cardToken: String,
+        paymentProduct: String,
+        redirectScheme: String,
+        authenticationIndicator: Int,
+        signature: String?,
+        customer: HiPayCustomerInfo?,
+        shipping: HiPayCustomerInfo?,
+        oneClick: Bool,
+        options: HiPayOrderOptions?,
+        operation: HiPayPayments.Operation
+    ) async throws -> HiPayTransaction {
         // Built from the shared Kotlin contract, never from a Swift copy of the host: the parser on
         // the return side reads the same constant, and a divergence would mean the browser comes back
         // to a URL nothing handles — the payment would never resume, silently.
@@ -61,7 +99,7 @@ public final class HiPayPayment {
             pendingUrl: "\(base)/pending",
             exceptionUrl: "\(base)/exception",
             cancelUrl: "\(base)/cancel",
-            operation: .sale,
+            operation: operation,
             currency: currency,
             language: language,
             customerId: nil,

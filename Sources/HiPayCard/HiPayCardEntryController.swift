@@ -270,6 +270,15 @@ public final class HiPayCardEntryController: ObservableObject {
     /// `tokenizer`. Same convention as the Android/CMP controllers' resolver seams.
     var cardInfoResolver: ((String) async throws -> CardInfo)?
 
+    /// In-module test seams for the vault and the order calls — nil in production, so the tokenizer
+    /// and the gateway are called. Same convention as `cardInfoResolver`.
+    var tokenResolver: ((_ multiUse: Bool) async throws -> HiPayCardToken)?
+    var orderResolver: ((CardOrderAttempt) async throws -> HiPayTransaction)?
+    /// In-module test seams for the in-app 3DS challenge (its return URL, nil when dismissed) and the
+    /// transaction read that confirms it — nil in production.
+    var challengeResolver: ((URL) async -> URL?)?
+    var transactionResolver: ((String, String?) async throws -> HiPayTransaction)?
+
     /// PAN whose backend BIN verdict left NO allowed network — the only trigger
     /// for the "not authorized" error (contract 2026-07-17). Local detection alone
     /// must never show it: a co-branded card (e.g. CB+Visa with only CB allowed)
@@ -385,7 +394,10 @@ public final class HiPayCardEntryController: ObservableObject {
         monitor.paymentSurfaceDisplayed()
     }
 
-    deinit { localeCancel?() }
+    deinit {
+        localeCancel?()
+        trackerObservation?.cancel()
+    }
 
     /// The host picks one of `networks` (co-branding choice). Ignored if the
     /// network is not among the currently offered ones.
@@ -835,15 +847,117 @@ public final class HiPayCardEntryController: ObservableObject {
         saveCard: Bool = false,
         options: HiPayOrderOptions? = nil
     ) async throws -> HiPayTransaction {
+        try await placeOrder(
+            operation: .sale,
+            orderId: orderId,
+            amount: amount,
+            currency: currency,
+            description: description,
+            language: language,
+            redirectScheme: redirectScheme,
+            authenticationIndicator: authenticationIndicator,
+            signature: signature,
+            customer: customer,
+            shipping: shipping,
+            threeDS: threeDS,
+            saveCard: saveCard,
+            options: options
+        ).transaction
+    }
+
+    /// Places an `Authorization` order your backend captures or cancels with its private credentials;
+    /// same inputs, card routing and 3DS as ``pay(orderId:amount:currency:description:language:redirectScheme:authenticationIndicator:signature:customer:shipping:threeDS:saveCard:options:)``.
+    /// Returns the token (in memory only: single-use for a new card, the saved card's reusable one with
+    /// `saveCard` or one-click), the reference (nil when the response was lost: reconcile by `orderId`)
+    /// and the final transaction, status `116` once authorized. Throws `.validation` while another
+    /// payment is in flight. Follow the order in ``authorizations`` while ``pollAuthorizations()`` runs.
+    public func authorize(
+        orderId: String,
+        amount: String,
+        currency: String = "EUR",
+        description: String,
+        language: String = "en_GB",
+        redirectScheme: String,
+        authenticationIndicator: Int = 0,
+        signature: String? = nil,
+        customer: HiPayCustomerInfo? = nil,
+        shipping: HiPayCustomerInfo? = nil,
+        threeDS: HiPayThreeDSMode = .inAppSession,
+        saveCard: Bool = false,
+        options: HiPayOrderOptions? = nil
+    ) async throws -> HiPayCardAuthorization {
+        guard !isProcessing else {
+            throw HiPayError.validation(reason: "A payment is already in flight on this controller")
+        }
+        var orderSent = false
+        let placed: PlacedOrder
+        do {
+            placed = try await placeOrder(
+                operation: .authorization,
+                orderId: orderId,
+                amount: amount,
+                currency: currency,
+                description: description,
+                language: language,
+                redirectScheme: redirectScheme,
+                authenticationIndicator: authenticationIndicator,
+                signature: signature,
+                customer: customer,
+                shipping: shipping,
+                threeDS: threeDS,
+                saveCard: saveCard,
+                options: options,
+                onOrderSent: { orderSent = true }
+            )
+        } catch {
+            // The order may exist even though the call failed (3DS, cancellation): follow it anyway,
+            // unless the gateway refused it, which proves no order exists.
+            if orderSent, !provesNoOrder(error) {
+                await follow(orderId: orderId, signature: signature, amount: amount, currency: currency)
+            }
+            throw error
+        }
+        await follow(orderId: orderId, signature: signature, amount: amount, currency: currency)
+        return HiPayCardAuthorization(
+            token: placed.token,
+            transactionReference: placed.transaction.transactionReference,
+            transaction: placed.transaction
+        )
+    }
+
+    private struct PlacedOrder {
+        let token: String
+        let transaction: HiPayTransaction
+    }
+
+    /// The body shared by `pay` and `authorize`; only the `operation` differs.
+    private func placeOrder(
+        operation: HiPayPayments.Operation,
+        orderId: String,
+        amount: String,
+        currency: String,
+        description: String,
+        language: String,
+        redirectScheme: String,
+        authenticationIndicator: Int,
+        signature: String?,
+        customer: HiPayCustomerInfo?,
+        shipping: HiPayCustomerInfo?,
+        threeDS: HiPayThreeDSMode,
+        saveCard: Bool,
+        options: HiPayOrderOptions?,
+        onOrderSent: () -> Void = {}
+    ) async throws -> PlacedOrder {
         // One-click routing: with a saved card selected, the same host call pays via the
         // stored token — no tokenization, no CVV; the host's single touch-point is preserved.
         if oneClickEnabled, let routedCard = selectedSavedCard {
             // A one-click payment saves nothing — clear any stale outcome from an earlier
             // new-card pay so the host never reads a save result against this transaction.
             lastSaveOutcome = nil
-            // payWithSavedCard refreshes the saved-card state itself, inside its processing lock,
+            // placeSavedCardOrder refreshes the saved-card state itself, inside its processing lock,
             // on COMPLETED and on cardNoLongerValid — so there is no post-unlock double-tap window.
-            return try await payWithSavedCard(
+            return try await placeSavedCardOrder(
+                operation: operation,
                 routedCard,
                 orderId: orderId,
                 amount: amount,
@@ -856,7 +970,8 @@ public final class HiPayCardEntryController: ObservableObject {
                 customer: customer,
                 shipping: shipping,
                 threeDS: threeDS,
-                options: options
+                options: options,
+                onOrderSent: onOrderSent
             )
         }
         // The component's save switch and the parameter express the same consent.
@@ -872,10 +987,22 @@ public final class HiPayCardEntryController: ObservableObject {
         // wrong instrument for any other card.
         let paymentProduct = (selectedNetwork ?? HiPayCardNetwork(CardNetworks.shared.detect(number: panDigits)))?
             .paymentProductCode ?? "visa"
-        let token = try await tokenize(multiUse: effectiveSave)
+        let token: HiPayCardToken
+        if let tokenResolver {
+            token = try await tokenResolver(effectiveSave)
+        } else {
+            token = try await tokenize(multiUse: effectiveSave)
+        }
         paymentPhase = .creatingOrder
         let payment = HiPayPayment(configuration: configuration, recovery: await recoveryStore.get())
-        let tx = try await indeterminateOnTransportFailure { try await payment.requestCardOrder(
+        let attempt = CardOrderAttempt(
+            operation: operation, orderId: orderId, amount: amount, currency: currency,
+            cardToken: token.token, paymentProduct: paymentProduct, oneClick: effectiveSave, signature: signature
+        )
+        // Checked before the order counts as sent: a refused option places nothing to follow.
+        if let options { _ = try options.kmp }
+        onOrderSent()
+        let tx = try await submit(attempt) { try await payment.requestCardOrder(
             orderId: orderId,
             amount: amount,
             currency: currency,
@@ -891,10 +1018,11 @@ public final class HiPayCardEntryController: ObservableObject {
             // Declared on the order that ENROLS the card-on-file, from it: the gateway contract asks
             // for it "including the first transaction and the subsequent ones".
             oneClick: effectiveSave,
-            options: options
+            options: options,
+            operation: operation
         ) }
         let final = try await resolve3DS(tx, redirectScheme: redirectScheme, signature: signature, threeDS: threeDS)
-        await recoveryStore.recordOutcome(orderId: orderId, final)
+        await recoveryStore.recordOutcome(orderId: orderId, final, withStatus: operation == .authorization)
         if effectiveSave, final.state == .completed {
             // Fail-soft: the payment outcome is already decided; save() reports failure as a
             // boolean, never a thrown error. Record the outcome for the host (popup/confirmation).
@@ -907,7 +1035,7 @@ public final class HiPayCardEntryController: ObservableObject {
             saveCardOptIn = false // consent is per-transaction
             await reload(reselectMostRecent: true) // the new card appears, pre-selected for the next payment
         }
-        return final
+        return PlacedOrder(token: token.token, transaction: final)
     }
 
     /// One-click payment with a previously saved card: the order is created directly from the
@@ -934,6 +1062,42 @@ public final class HiPayCardEntryController: ObservableObject {
         threeDS: HiPayThreeDSMode = .inAppSession,
         options: HiPayOrderOptions? = nil
     ) async throws -> HiPayTransaction {
+        try await placeSavedCardOrder(
+            operation: .sale,
+            card,
+            orderId: orderId,
+            amount: amount,
+            currency: currency,
+            description: description,
+            language: language,
+            redirectScheme: redirectScheme,
+            authenticationIndicator: authenticationIndicator,
+            signature: signature,
+            customer: customer,
+            shipping: shipping,
+            threeDS: threeDS,
+            options: options
+        ).transaction
+    }
+
+    /// The body shared by `payWithSavedCard` and a one-click `authorize`; only the `operation` differs.
+    private func placeSavedCardOrder(
+        operation: HiPayPayments.Operation,
+        _ card: HiPaySavedCard,
+        orderId: String,
+        amount: String,
+        currency: String,
+        description: String,
+        language: String,
+        redirectScheme: String,
+        authenticationIndicator: Int,
+        signature: String?,
+        customer: HiPayCustomerInfo?,
+        shipping: HiPayCustomerInfo?,
+        threeDS: HiPayThreeDSMode,
+        options: HiPayOrderOptions?,
+        onOrderSent: () -> Void = {}
+    ) async throws -> PlacedOrder {
         lastOneClickError = nil // a fresh attempt supersedes the previous outcome
         // Sampled before the (possibly long) 3DS round-trip: the reason must reflect the
         // card as it was when the payer tapped Pay.
@@ -943,23 +1107,32 @@ public final class HiPayCardEntryController: ObservableObject {
         paymentPhase = .creatingOrder
         defer { isProcessing = false; paymentPhase = nil; clearEnteredCard() }
         let payment = HiPayPayment(configuration: configuration, recovery: await recoveryStore.get())
+        let paymentProduct = SavedCardPaymentKt.savedCardPaymentProduct(card: card.kmp)
+        let attempt = CardOrderAttempt(
+            operation: operation, orderId: orderId, amount: amount, currency: currency,
+            cardToken: card.kmp.token, paymentProduct: paymentProduct, oneClick: true, signature: signature
+        )
         let tx: HiPayTransaction
         do {
-            tx = try await indeterminateOnTransportFailure { try await payment.requestCardOrder(
+            // Checked before the order counts as sent: a refused option places nothing to follow.
+            if let options { _ = try options.kmp }
+            onOrderSent()
+            tx = try await submit(attempt) { try await payment.requestCardOrder(
                 orderId: orderId,
                 amount: amount,
                 currency: currency,
                 description: description,
                 language: language,
                 cardToken: card.kmp.token,
-                paymentProduct: SavedCardPaymentKt.savedCardPaymentProduct(card: card.kmp),
+                paymentProduct: paymentProduct,
                 redirectScheme: redirectScheme,
                 authenticationIndicator: authenticationIndicator,
                 signature: signature,
                 customer: customer,
                 shipping: shipping,
                 oneClick: true,
-                options: options
+                options: options,
+                operation: operation
             ) }
         } catch let error as HiPayError {
             if case .cardNoLongerValid = error {
@@ -990,7 +1163,7 @@ public final class HiPayCardEntryController: ObservableObject {
             lastOneClickError = HiPayOneClickError(OneClickError(card: card.kmp, reason: .generic))
             throw error
         }
-        await recoveryStore.recordOutcome(orderId: orderId, final)
+        await recoveryStore.recordOutcome(orderId: orderId, final, withStatus: operation == .authorization)
         if let reason = OneClickErrorKt.oneClickReasonForOutcome(
             finalState: final.state.kmp,
             challenged: challenged,
@@ -1005,7 +1178,139 @@ public final class HiPayCardEntryController: ObservableObject {
             // post-unlock double-tap window on the store read.
             await reload(reselectMostRecent: true)
         }
-        return final
+        return PlacedOrder(token: card.kmp.token, transaction: final)
+    }
+
+    /// Sends the order, through the ``orderResolver`` seam when set. A transport failure is
+    /// indeterminate; for an authorization a 5xx too, since it may hide an order as much as a lost
+    /// response. A sale keeps its own rule.
+    private func submit(
+        _ attempt: CardOrderAttempt,
+        _ send: () async throws -> HiPayTransaction
+    ) async throws -> HiPayTransaction {
+        let place: () async throws -> HiPayTransaction = {
+            if let orderResolver = self.orderResolver { return try await orderResolver(attempt) }
+            return try await send()
+        }
+        guard attempt.operation == .authorization else {
+            return try await indeterminateOnTransportFailure(place)
+        }
+        do {
+            return try await indeterminateAuthorizationOnFailure(place)
+        } catch {
+            // A refusal proves no order exists: there is nothing to follow or recover.
+            if provesNoOrder(error) { await recoveryStore.acknowledge(orderId: attempt.orderId) }
+            throw error
+        }
+    }
+
+    /// Whether `error` is the gateway refusing the order, which proves it does not exist. A lost
+    /// response, a 5xx or an unknown failure proves nothing.
+    private func provesNoOrder(_ error: Error) -> Bool {
+        switch error as? HiPayError {
+        case .client, .api, .validation, .cardNoLongerValid: return true
+        case .network, .server, .unknown, nil: return false
+        }
+    }
+
+    // MARK: - Authorizations
+
+    /// The authorizations this controller placed, newest first, updated while
+    /// ``pollAuthorizations()`` runs and by ``refreshAuthorization(orderId:)``. An entry stays open
+    /// (`isOpen`) at status `116`, `112`, `142` or `117`; any other final status closes it.
+    @Published public private(set) var authorizations: [HiPayPendingAuthorization] = []
+
+    /// Follows ``authorizations`` until the calling `Task` is cancelled: each open order is read after
+    /// 5, 10, 20 then every 30 s, for 10 minutes at most, and no longer once a read is refused with
+    /// `401`. Run it from a `.task` tied to your screen. A second call waits for the running one to end.
+    public func pollAuthorizations() async {
+        let tracker = await authorizationTracker()
+        let handle = PollingHandle()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                handle.start(tracker.startPolling { continuation.resume() })
+            }
+        } onCancel: {
+            handle.cancel()
+        }
+    }
+
+    /// Reads `orderId` from the gateway now, with the signature of its `authorize(...)` call, and
+    /// updates ``authorizations`` at once. A closed entry never reopens, but its final status may
+    /// change (e.g. `119` to `118`). `nil` for an order this controller did not authorize. Throws when
+    /// the read fails or is refused (`401`).
+    public func refreshAuthorization(orderId: String) async throws -> HiPayPendingAuthorization? {
+        let tracker = await authorizationTracker()
+        do {
+            let entry = try await tracker.refresh(orderId: orderId)
+            publish(tracker)
+            return entry.map(HiPayPendingAuthorization.init)
+        } catch {
+            publish(tracker)
+            throw HiPayError.from(error)
+        }
+    }
+
+    /// Tells the SDK you have recorded the outcome of `orderId`: its entry leaves the recovery store
+    /// and ``authorizations`` at once. Returns `true` if an entry was removed, `false` if there was
+    /// none. Call it only once your own bookkeeping is done.
+    public func acknowledgeAuthorization(orderId: String) async throws -> Bool {
+        let tracker = await authorizationTracker()
+        do {
+            let removed = try await tracker.acknowledge(orderId: orderId).boolValue
+            publish(tracker)
+            return removed
+        } catch {
+            throw HiPayError.from(error)
+        }
+    }
+
+    // Set before its first await, so concurrent callers share one tracker.
+    private var tracker: Task<IosAuthorizationTracker, Never>?
+    private var trackerObservation: AuthorizationTracking?
+
+    /// The shared follow-up, created on first use. Its store is the Kotlin one, whose strict read
+    /// tells an unreadable Keychain from an empty one.
+    private func authorizationTracker() async -> IosAuthorizationTracker {
+        if let tracker { return await tracker.value }
+        let config = configuration.kmpConfig
+        let creation = Task { @MainActor [weak self] () -> IosAuthorizationTracker in
+            let store = await Self.openStrictRecoveryStore(config)
+            let created = IosAuthorizationTracker(config: config, store: store)
+            // Kotlin calls back on the main thread, where this controller lives.
+            self?.trackerObservation = created.observe { [weak self] list in
+                let entries = list.map(HiPayPendingAuthorization.init)
+                MainActor.assumeIsolated { self?.authorizations = entries }
+            }
+            return created
+        }
+        tracker = creation
+        return await creation.value
+    }
+
+    /// Opened off the main thread: it reads the Keychain.
+    private static func openStrictRecoveryStore(_ config: HiPayConfig) async -> PendingPaymentStore {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: IosPendingPaymentStoreKt.createPendingPaymentStore(
+                    config: config,
+                    pendingTtlMillis: PendingPaymentKt.DEFAULT_PENDING_PAYMENT_TTL_MILLIS,
+                    resolvedTtlMillis: PendingPaymentKt.DEFAULT_RESOLVED_PAYMENT_TTL_MILLIS
+                ))
+            }
+        }
+    }
+
+    private func follow(orderId: String, signature: String?, amount: String, currency: String) async {
+        let tracker = await authorizationTracker()
+        // Following is a convenience: a store that cannot be read still lists the order.
+        try? await tracker.register(orderId: orderId, signature: signature, amount: amount, currency: currency)
+        publish(tracker)
+    }
+
+    /// Publishes the tracker's list now, so a caller reads it as soon as its call returns.
+    private func publish(_ tracker: IosAuthorizationTracker) {
+        authorizations = tracker.authorizations().map(HiPayPendingAuthorization.init)
     }
 
     /// 3DS resolution shared by `pay` and `payWithSavedCard` — behaviour unchanged from `pay`.
@@ -1027,7 +1332,13 @@ public final class HiPayCardEntryController: ObservableObject {
         paymentPhase = .authenticating
         switch threeDS {
         case .inAppSession:
-            guard let callback = await present3DSInApp(url, callbackScheme: redirectScheme) else {
+            let presented: URL?
+            if let challengeResolver {
+                presented = await challengeResolver(url)
+            } else {
+                presented = await present3DSInApp(url, callbackScheme: redirectScheme)
+            }
+            guard let callback = presented else {
                 // Sheet cancelled → DON'T assume an abort: reconcile with the server,
                 // same as the external/CMP paths. The user may have validated 3DS then dismissed.
                 paymentPhase = .confirming
@@ -1129,6 +1440,7 @@ public final class HiPayCardEntryController: ObservableObject {
     private func reconcileOrPending(reference: String?, signature: String?) async -> HiPayTransaction {
         guard let reference else { return .verificationPending(reference: nil) }
         do {
+            if let transactionResolver { return try await transactionResolver(reference, signature) }
             return try await HiPayPayment(configuration: configuration).getTransaction(reference: reference, signature: signature)
         } catch {
             return .verificationPending(reference: reference)
@@ -1176,6 +1488,55 @@ func indeterminateOnTransportFailure(
     }
 }
 
+/// A transport failure, or a 5xx, says nothing about whether an `Authorization` order exists: both
+/// are indeterminate. Only a refusal (4xx) proves no order.
+func indeterminateAuthorizationOnFailure(
+    _ submit: () async throws -> HiPayTransaction
+) async throws -> HiPayTransaction {
+    do {
+        return try await submit()
+    } catch HiPayError.network, HiPayError.server {
+        return HiPayTransaction.verificationPending(reference: nil)
+    }
+}
+
+/// What the order seam sees of a card order: the fields that tell a sale from an authorization and
+/// the card it is placed with.
+struct CardOrderAttempt {
+    let operation: HiPayPayments.Operation
+    let orderId: String
+    let amount: String
+    let currency: String
+    let cardToken: String
+    let paymentProduct: String
+    let oneClick: Bool
+    let signature: String?
+}
+
+/// A running authorization polling, stopped by a `Task` cancellation that may arrive on any thread,
+/// before or after it started.
+private final class PollingHandle: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tracking: AuthorizationTracking?
+    private var cancelled = false
+
+    func start(_ tracking: AuthorizationTracking) {
+        lock.lock()
+        self.tracking = tracking
+        let stop = cancelled
+        lock.unlock()
+        if stop { tracking.cancel() }
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let running = tracking
+        lock.unlock()
+        running?.cancel()
+    }
+}
+
 /// The recovery store, created on first use and confined to one queue so its blocking Keychain I/O
 /// stays off every other thread. Instances sharing the store are safe: the core holds one lock.
 private final class PendingPaymentStoreBox: @unchecked Sendable {
@@ -1200,7 +1561,13 @@ private final class PendingPaymentStoreBox: @unchecked Sendable {
     /// Writes back the outcome this instance observed, once 3DS has resolved. Without it the store
     /// would keep the order's own answer — forwarding for a challenge — and a later list would report
     /// a payment as unfinished when this instance already saw it settle.
-    func recordOutcome(orderId: String, _ transaction: HiPayTransaction) async {
+    /// Removes the entry of an order the gateway refused: no order exists to recover.
+    func acknowledge(orderId: String) async {
+        _ = await get().acknowledge(orderId: orderId)
+    }
+
+    /// `withStatus` writes the gateway status too: it decides whether an authorization stays open.
+    func recordOutcome(orderId: String, _ transaction: HiPayTransaction, withStatus: Bool = false) async {
         let state: TransactionState
         switch transaction.state {
         case .completed: state = .completed
@@ -1209,11 +1576,21 @@ private final class PendingPaymentStoreBox: @unchecked Sendable {
         case .declined: state = .declined
         case .error: state = .error
         }
-        _ = await get().complete(
-            orderId: orderId,
-            reference: transaction.transactionReference,
-            state: state
-        )
+        let store = await get()
+        if withStatus {
+            _ = store.complete(
+                orderId: orderId,
+                reference: transaction.transactionReference,
+                state: state,
+                status: transaction.status
+            )
+        } else {
+            _ = store.complete(
+                orderId: orderId,
+                reference: transaction.transactionReference,
+                state: state
+            )
+        }
     }
 }
 
