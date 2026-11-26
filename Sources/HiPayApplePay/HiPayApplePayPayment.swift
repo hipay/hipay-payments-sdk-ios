@@ -239,13 +239,17 @@ public enum HiPayApplePayPayment {
         )
     }
 
-    /// Presents the Apple Pay sheet and runs the payment.
+    /// Presents the Apple Pay sheet and pays the order (`Sale`). The networks offered are resolved at
+    /// each call, so the sheet never shows one the account has stopped accepting.
     ///
-    /// A second call while one is in flight fails immediately without presenting a second sheet, so a
-    /// double tap cannot create two orders.
-    ///
-    /// The routable networks are resolved here rather than passed in, so the sheet can never offer a
-    /// network the account has stopped accepting since the button was drawn.
+    /// - Parameters:
+    ///   - configuration: the HiPay account credentials and environment.
+    ///   - applePay: the merchant's Apple Pay settings.
+    ///   - order: the order to pay, signed by your backend.
+    ///   - customerCountry: the customer's ISO country, optional; it narrows the networks offered.
+    /// - Returns: the outcome; a closed sheet is `.cancelled`, not an error.
+    /// - Throws: ``HiPayError`` for invalid input, a gateway refusal, or a payment already in progress
+    ///   (a double tap never opens a second sheet).
     public static func pay(
         configuration: HiPayConfiguration,
         applePay: HiPayApplePayConfiguration,
