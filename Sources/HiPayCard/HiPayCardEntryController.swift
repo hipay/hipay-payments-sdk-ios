@@ -1269,13 +1269,13 @@ public final class HiPayCardEntryController: ObservableObject {
     private var tracker: Task<IosAuthorizationTracker, Never>?
     private var trackerObservation: AuthorizationTracking?
 
-    /// The shared follow-up, created on first use. Its store is the Kotlin one, whose strict read
-    /// tells an unreadable Keychain from an empty one.
+    /// The shared follow-up, created on first use, on the controller's one recovery store.
     private func authorizationTracker() async -> IosAuthorizationTracker {
         if let tracker { return await tracker.value }
         let config = configuration.kmpConfig
+        let box = recoveryStore
         let creation = Task { @MainActor [weak self] () -> IosAuthorizationTracker in
-            let store = await Self.openStrictRecoveryStore(config)
+            let store = await box.get()
             let created = IosAuthorizationTracker(config: config, store: store)
             // Kotlin calls back on the main thread, where this controller lives.
             self?.trackerObservation = created.observe { [weak self] list in
@@ -1286,19 +1286,6 @@ public final class HiPayCardEntryController: ObservableObject {
         }
         tracker = creation
         return await creation.value
-    }
-
-    /// Opened off the main thread: it reads the Keychain.
-    private static func openStrictRecoveryStore(_ config: HiPayConfig) async -> PendingPaymentStore {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(returning: IosPendingPaymentStoreKt.openPendingPaymentStore(
-                    config: config,
-                    pendingTtlMillis: PendingPaymentKt.DEFAULT_PENDING_PAYMENT_TTL_MILLIS,
-                    resolvedTtlMillis: PendingPaymentKt.DEFAULT_RESOLVED_PAYMENT_TTL_MILLIS
-                ))
-            }
-        }
     }
 
     private func follow(orderId: String, signature: String?, amount: String, currency: String) async {
@@ -1538,7 +1525,8 @@ private final class PollingHandle: @unchecked Sendable {
 }
 
 /// The recovery store, created on first use and confined to one queue so its blocking Keychain I/O
-/// stays off every other thread. Instances sharing the store are safe: the core holds one lock.
+/// stays off every other thread. The authorization tracker shares it: one instance, one first-launch
+/// purge, and the strict read that tells an unreadable Keychain from an empty one.
 private final class PendingPaymentStoreBox: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.hipay.card.pendingpayments")
     private let configuration: HiPayConfiguration
@@ -1551,7 +1539,11 @@ private final class PendingPaymentStoreBox: @unchecked Sendable {
     func get() async -> PendingPaymentStore {
         await withCheckedContinuation { continuation in
             queue.async {
-                let store = self.store ?? createPendingPaymentStore(configuration: self.configuration)
+                let store = self.store ?? IosPendingPaymentStoreKt.openPendingPaymentStore(
+                    config: self.configuration.kmpConfig,
+                    pendingTtlMillis: PendingPaymentKt.DEFAULT_PENDING_PAYMENT_TTL_MILLIS,
+                    resolvedTtlMillis: PendingPaymentKt.DEFAULT_RESOLVED_PAYMENT_TTL_MILLIS
+                )
                 self.store = store
                 continuation.resume(returning: store)
             }
