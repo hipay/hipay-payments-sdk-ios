@@ -1022,7 +1022,7 @@ public final class HiPayCardEntryController: ObservableObject {
             operation: operation
         ) }
         let final = try await resolve3DS(tx, redirectScheme: redirectScheme, signature: signature, threeDS: threeDS)
-        await recoveryStore.recordOutcome(orderId: orderId, final, withStatus: operation == .authorization)
+        await recoveryStore.recordOutcome(orderId: orderId, final)
         if effectiveSave, final.state == .completed {
             // Fail-soft: the payment outcome is already decided; save() reports failure as a
             // boolean, never a thrown error. Record the outcome for the host (popup/confirmation).
@@ -1163,7 +1163,7 @@ public final class HiPayCardEntryController: ObservableObject {
             lastOneClickError = HiPayOneClickError(OneClickError(card: card.kmp, reason: .generic))
             throw error
         }
-        await recoveryStore.recordOutcome(orderId: orderId, final, withStatus: operation == .authorization)
+        await recoveryStore.recordOutcome(orderId: orderId, final)
         if let reason = OneClickErrorKt.oneClickReasonForOutcome(
             finalState: final.state.kmp,
             challenged: challenged,
@@ -1447,8 +1447,8 @@ public final class HiPayCardEntryController: ObservableObject {
         }
     }
 
-    /// Tokenizes against HiPay Secure Vault. Internal: the token never leaves
-    /// the SDK — `pay()` consumes it directly. PAN/CVC are cleared on success.
+    /// Tokenizes against HiPay Secure Vault. The token is never stored nor logged: `pay()` consumes
+    /// it, `authorize()` returns it in memory to the host. PAN/CVC are cleared on success.
     func tokenize(multiUse: Bool = false) async throws -> HiPayCardToken {
         do {
             let kmpToken = try await tokenizer.generateToken(
@@ -1558,16 +1558,16 @@ private final class PendingPaymentStoreBox: @unchecked Sendable {
         }
     }
 
-    /// Writes back the outcome this instance observed, once 3DS has resolved. Without it the store
-    /// would keep the order's own answer — forwarding for a challenge — and a later list would report
-    /// a payment as unfinished when this instance already saw it settle.
     /// Removes the entry of an order the gateway refused: no order exists to recover.
     func acknowledge(orderId: String) async {
         _ = await get().acknowledge(orderId: orderId)
     }
 
-    /// `withStatus` writes the gateway status too: it decides whether an authorization stays open.
-    func recordOutcome(orderId: String, _ transaction: HiPayTransaction, withStatus: Bool = false) async {
+    /// Writes back the outcome this instance observed, once 3DS has resolved. Without it the store
+    /// would keep the order's own answer — forwarding for a challenge — and a later list would report
+    /// a payment as unfinished when this instance already saw it settle. The gateway status decides
+    /// whether an authorization stays open.
+    func recordOutcome(orderId: String, _ transaction: HiPayTransaction) async {
         let state: TransactionState
         switch transaction.state {
         case .completed: state = .completed
@@ -1576,21 +1576,12 @@ private final class PendingPaymentStoreBox: @unchecked Sendable {
         case .declined: state = .declined
         case .error: state = .error
         }
-        let store = await get()
-        if withStatus {
-            _ = store.complete(
-                orderId: orderId,
-                reference: transaction.transactionReference,
-                state: state,
-                status: transaction.status
-            )
-        } else {
-            _ = store.complete(
-                orderId: orderId,
-                reference: transaction.transactionReference,
-                state: state
-            )
-        }
+        _ = await get().complete(
+            orderId: orderId,
+            reference: transaction.transactionReference,
+            state: state,
+            status: transaction.status
+        )
     }
 }
 

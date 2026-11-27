@@ -34,6 +34,7 @@ final class HiPayAuthorizationTests: XCTestCase {
         for payment in try await recovery.unresolvedPayments() {
             _ = try await recovery.acknowledge(orderId: payment.orderId)
         }
+        _ = createSecureCardStore(configuration: configuration).clearAll()
     }
 
     private func kmpToken(multiUse: Bool) -> CardToken {
@@ -150,7 +151,7 @@ final class HiPayAuthorizationTests: XCTestCase {
         }
     }
 
-    func testARefusedOrderIsThrownAndNotFollowed() async {
+    func testARefusedTokenizationIsThrownAndNotFollowed() async {
         let controller = controller()
         controller.tokenResolver = { _ in throw HiPayError.client(httpStatus: 400) }
         do {
@@ -161,6 +162,90 @@ final class HiPayAuthorizationTests: XCTestCase {
             XCTFail("unexpected \(error)")
         }
         XCTAssertTrue(controller.authorizations.isEmpty, "no order was sent")
+    }
+
+    /// The order may exist once sent: a failure after that still follows it.
+    func testAnAuthorizeThatFailsAfterTheOrderWasSentStillFollowsIt() async {
+        let controller = controller { throw HiPayError.unknown(message: "connection torn down mid-flight") }
+        do {
+            _ = try await authorize(controller)
+            XCTFail("expected the failure")
+        } catch {
+        }
+        XCTAssertEqual(controller.authorizations.first?.orderId, "SW-AUTH-1")
+        XCTAssertTrue(controller.authorizations.first?.isOpen ?? false)
+        XCTAssertFalse(controller.isProcessing)
+    }
+
+    /// The polling updates the list: an entry acknowledged elsewhere leaves it at the first read (5 s).
+    func testPollingUpdatesTheList() async throws {
+        let store = createPendingPaymentStore(configuration: configuration)
+        let controller = controller {
+            // What the gateway client records before it sends.
+            _ = store.record(orderId: "SW-AUTH-1", amount: "1.00", currency: "EUR", authorization: true)
+            return self.transaction("completed", status: "116")
+        }
+        _ = try await authorize(controller)
+        XCTAssertEqual(controller.authorizations.first?.orderId, "SW-AUTH-1")
+        _ = store.acknowledge(orderId: "SW-AUTH-1")
+
+        let polling = Task { await controller.pollAuthorizations() }
+        defer { polling.cancel() }
+        let deadline = Date().addingTimeInterval(10)
+        while !controller.authorizations.isEmpty, Date() < deadline {
+            try await Task.sleep(nanoseconds: 200_000_000)
+        }
+        XCTAssertTrue(controller.authorizations.isEmpty, "acknowledged elsewhere: gone after the first read")
+    }
+
+    private func savedCardController() async -> (HiPayCardEntryController, HiPaySavedCard?) {
+        let card = SavedCard(
+            token: String(repeating: "t", count: 64), maskedPan: "411111xxxxxx1111", network: "VISA",
+            holder: "JANE DOE", expiryMonth: "12", expiryYear: "2031"
+        )
+        XCTAssertTrue(createSecureCardStore(configuration: configuration).save(card: card, consentGiven: true))
+        let controller = HiPayCardEntryController(configuration: configuration, oneClickEnabled: true).withOfflineCeiling()
+        await controller.refreshSavedCards()
+        return (controller, controller.selectedSavedCard)
+    }
+
+    /// saveCard: the card is saved only once the authorization is accepted, and its token is returned.
+    func testSaveCardSavesOnlyAnAcceptedAuthorizationAndReturnsTheSavedToken() async throws {
+        let declined = controller { self.transaction("declined", status: "113") }
+        fill(declined)
+        _ = try await authorize(declined, orderId: "SW-SAVE-1", saveCard: true)
+        XCTAssertTrue(createSecureCardStore(configuration: configuration).list().isEmpty, "a refused authorization saves nothing")
+
+        let accepted = controller { self.transaction("completed", status: "116") }
+        fill(accepted)
+        let result = try await authorize(accepted, orderId: "SW-SAVE-2", saveCard: true)
+
+        XCTAssertEqual(accepted.lastSaveOutcome, .saved)
+        let saved = try XCTUnwrap(createSecureCardStore(configuration: configuration).list().first)
+        XCTAssertEqual(saved.token, result.token)
+    }
+
+    /// A selected saved card: no tokenization, its stored token, and saveCard ignored.
+    func testASelectedCardIsAuthorizedWithItsTokenAndSaveCardIgnored() async throws {
+        let (controller, card) = await savedCardController()
+        XCTAssertNotNil(card)
+        var tokenized = false
+        controller.tokenResolver = { [unowned self] multiUse in
+            tokenized = true
+            return HiPayCardToken(self.kmpToken(multiUse: multiUse))
+        }
+        controller.orderResolver = { [unowned self] attempt in
+            self.attempts.append(attempt)
+            return self.transaction("completed", status: "116")
+        }
+
+        let result = try await authorize(controller, orderId: "SW-OC-1", saveCard: true)
+
+        XCTAssertFalse(tokenized)
+        XCTAssertEqual(attempts.first?.oneClick, true)
+        XCTAssertEqual(result.token, String(repeating: "t", count: 64))
+        XCTAssertEqual(createSecureCardStore(configuration: configuration).list().count, 1, "nothing new saved")
+        XCTAssertNil(controller.lastSaveOutcome)
     }
 
     func testASecondAuthorizeWhileAPaymentIsInFlightIsRefusedWithoutAnOrder() async throws {
@@ -376,27 +461,24 @@ final class HiPayAuthorizationTests: XCTestCase {
         }
     }
 
-    /// Each Apple Pay authorization result reaches the host as its outcome.
-    func testTheApplePayAuthorizationOutcomes() async throws {
+    /// The Apple Pay authorization hands the converted order to the shared flow and returns its outcome.
+    func testTheApplePayAuthorizationReturnsTheFlowOutcome() async throws {
         let applePay = HiPayApplePayConfiguration(
             merchantIdentifier: "merchant.com.example", privateKeyPassword: "p12", merchantDisplayName: "Example"
         )
         let order = HiPayApplePayOrder(
             orderId: "AP-1", amount: "9.99", currency: "EUR", countryCode: "FR", description: "d", redirectScheme: "hipaydemo"
         )
-        let authorized = kmpTransaction("completed", status: "116")
-        let results: [(ApplePayPaymentResult, String)] = [
-            (ApplePayPaymentResults.shared.completed(transaction: authorized), "completed"),
-            (ApplePayPaymentResults.shared.declined(transaction: kmpTransaction("declined", status: "113")), "declined"),
-            (ApplePayPaymentResults.shared.pending(transaction: kmpTransaction("pending", status: nil, reference: nil), orderId: "AP-1"), "pending"),
-            (ApplePayPaymentResults.shared.notCompleted(transaction: kmpTransaction("forwarding", status: nil)), "notCompleted"),
-            (ApplePayPaymentResults.shared.cancelled(), "cancelled"),
+        let outcomes: [(HiPayApplePayOutcome, String)] = [
+            (.completed(HiPayTransaction(kmpTransaction("completed", status: "116"))), "completed"),
+            (.pending(HiPayTransaction(kmpTransaction("pending", status: nil, reference: nil))), "pending"),
+            (.cancelled, "cancelled"),
         ]
-        for (result, expected) in results {
+        for (flowOutcome, expected) in outcomes {
             var operationOrder: String?
             HiPayApplePayPayment.authorizationRunner = { kmpOrder in
                 operationOrder = kmpOrder.orderId
-                return result
+                return flowOutcome
             }
             let outcome = try await HiPayApplePayPayment.authorize(configuration: configuration, applePay: applePay, order: order)
             XCTAssertEqual(operationOrder, "AP-1")
@@ -404,13 +486,11 @@ final class HiPayAuthorizationTests: XCTestCase {
             case .completed(let tx):
                 XCTAssertEqual(expected, "completed")
                 XCTAssertEqual(tx.status, "116")
-            case .declined: XCTAssertEqual(expected, "declined")
             case .pending(let tx):
                 XCTAssertEqual(expected, "pending")
                 XCTAssertNil(tx.transactionReference)
-            case .notCompleted: XCTAssertEqual(expected, "notCompleted")
             case .cancelled: XCTAssertEqual(expected, "cancelled")
-            case .unknown: XCTFail("unmapped \(expected)")
+            default: XCTFail("unexpected outcome for \(expected)")
             }
         }
     }

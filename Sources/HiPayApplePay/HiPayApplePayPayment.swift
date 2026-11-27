@@ -303,7 +303,7 @@ public enum HiPayApplePayPayment {
         let kmpOrder = try order.kmp
         if let authorizationRunner {
             do {
-                return HiPayApplePayOutcome(try await authorizationRunner(kmpOrder))
+                return try await authorizationRunner(kmpOrder)
             } catch {
                 throw HiPayError.from(error)
             }
@@ -323,7 +323,7 @@ public enum HiPayApplePayPayment {
     }
 
     /// In-module test seam standing in for the sheet and the shared flow — nil in production.
-    static var authorizationRunner: ((ApplePayOrder) async throws -> ApplePayPaymentResult)?
+    static var authorizationRunner: ((ApplePayOrder) async throws -> HiPayApplePayOutcome)?
 
     private static func eligibility(
         _ configuration: HiPayConfiguration,
