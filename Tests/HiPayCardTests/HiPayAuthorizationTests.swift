@@ -497,6 +497,30 @@ final class HiPayAuthorizationTests: XCTestCase {
 
     /// The CVV is used by the tokenization; a failed one leaves authorize() where it leaves pay():
     /// every entered field cleared on the way out, the controller free, nothing sent.
+    // Apple Pay orders are followed on the account that placed them.
+    func testTheRecoveryConfigurationIsTheDedicatedApplePayAccount() {
+        let applePay = HiPayApplePayConfiguration(
+            merchantIdentifier: "merchant.test", privateKeyPassword: "p12", merchantDisplayName: "Shop",
+            applePayUsername: "apple-pay-user"
+        )
+        let account = applePay.recoveryConfiguration(for: configuration)
+        XCTAssertEqual(account.username, "apple-pay-user")
+        XCTAssertEqual(account.password, configuration.password)
+        XCTAssertEqual(account.environment, configuration.environment)
+    }
+
+    func testTheRecoveryConfigurationIsTheCardAccountWithoutAnApplePayUsername() {
+        for username in [nil, "", "  "] as [String?] {
+            let applePay = HiPayApplePayConfiguration(
+                merchantIdentifier: "merchant.test", privateKeyPassword: "p12", merchantDisplayName: "Shop",
+                applePayUsername: username
+            )
+            let account = applePay.recoveryConfiguration(for: configuration)
+            XCTAssertEqual(account.username, configuration.username)
+            XCTAssertEqual(account.password, configuration.password)
+        }
+    }
+
     func testAFailedTokenizationLeavesTheSameStateAsPay() async {
         for useAuthorize in [false, true] {
             let controller = controller()

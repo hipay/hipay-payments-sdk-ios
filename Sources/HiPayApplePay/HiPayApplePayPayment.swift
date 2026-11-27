@@ -91,6 +91,24 @@ extension HiPayApplePayConfiguration: CustomStringConvertible, CustomDebugString
     public var debugDescription: String { description }
 }
 
+extension HiPayApplePayConfiguration {
+    /// The account Apple Pay orders are placed with, to follow Apple Pay authorizations through the
+    /// recovery API: the dedicated ``applePayUsername`` when set, with the card account password.
+    ///
+    /// - Parameters:
+    ///   - configuration: the card account configuration.
+    /// - Returns: the dedicated Apple Pay account, or `configuration` when ``applePayUsername`` is nil or blank.
+    public func recoveryConfiguration(for configuration: HiPayConfiguration) -> HiPayConfiguration {
+        let account = HiPayApplePayConfigKt.hiPayApplePayAccountConfig(config: configuration.kmpConfig, applePayConfig: kmp)
+        return HiPayConfiguration(
+            username: account.username,
+            password: account.password,
+            environment: configuration.environment,
+            settings: configuration.settings
+        )
+    }
+}
+
 // MARK: - Order
 
 /// The order an Apple Pay payment creates. Mirrors the card `pay(...)` inputs; the signature stays the
@@ -290,8 +308,8 @@ public enum HiPayApplePayPayment {
     ///   - customerCountry: the customer's ISO country, optional; it narrows the networks offered.
     /// - Returns: the outcome; on `.completed`, the transaction `status` is `116` once authorized.
     /// - Throws: ``HiPayError`` for invalid input, a payment already in progress, or a gateway refusal.
-    ///   Follow the order through the recovery API of the account that placed it (`applePayUsername`
-    ///   when set).
+    ///   Follow the order through the recovery API on
+    ///   ``HiPayApplePayConfiguration/recoveryConfiguration(for:)``.
     public static func authorize(
         configuration: HiPayConfiguration,
         applePay: HiPayApplePayConfiguration,
