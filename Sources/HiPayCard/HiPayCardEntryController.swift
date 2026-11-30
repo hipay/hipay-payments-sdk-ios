@@ -1195,20 +1195,23 @@ public final class HiPayCardEntryController: ObservableObject {
         guard attempt.operation == .authorization else {
             return try await indeterminateOnTransportFailure(place)
         }
+        // An entry kept from an earlier order with this id is never this call's to remove.
+        let existed = await recoveryStore.contains(orderId: attempt.orderId)
         do {
             return try await indeterminateAuthorizationOnFailure(place)
         } catch {
             // A refusal proves no order exists: there is nothing to follow or recover.
-            if provesNoOrder(error) { await recoveryStore.acknowledge(orderId: attempt.orderId) }
+            if provesNoOrder(error), !existed { await recoveryStore.acknowledge(orderId: attempt.orderId) }
             throw error
         }
     }
 
     /// Whether `error` is the gateway refusing the order, which proves it does not exist. A lost
-    /// response, a 5xx or an unknown failure proves nothing.
+    /// response, a 5xx, a reused order id (the earlier order exists) or an unknown failure proves nothing.
     private func provesNoOrder(_ error: Error) -> Bool {
         switch error as? HiPayError {
-        case .client, .api, .validation, .cardNoLongerValid: return true
+        case .api(let code, _): return !PendingPaymentKt.isOrderIdAlreadyUsed(apiCode: KotlinInt(value: Int32(code)))
+        case .client, .validation, .cardNoLongerValid: return true
         case .network, .server, .unknown, nil: return false
         }
     }
@@ -1548,6 +1551,11 @@ private final class PendingPaymentStoreBox: @unchecked Sendable {
                 continuation.resume(returning: store)
             }
         }
+    }
+
+    /// Whether an entry is kept for `orderId`, open or not.
+    func contains(orderId: String) async -> Bool {
+        await get().contains(orderId: orderId)
     }
 
     /// Removes the entry of an order the gateway refused: no order exists to recover.

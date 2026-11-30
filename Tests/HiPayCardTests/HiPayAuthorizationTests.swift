@@ -407,6 +407,35 @@ final class HiPayAuthorizationTests: XCTestCase {
         }
     }
 
+    /// A retry with the same order id after a lost answer: the gateway refuses it as already paid, the
+    /// error is thrown and the first authorization stays recorded and followed.
+    func testAReusedOrderIdKeepsFollowingTheFirstAuthorization() async throws {
+        let store = createPendingPaymentStore(configuration: configuration)
+        var answer: Error = HiPayError.network
+        let controller = controller {
+            // What the gateway client records before it sends.
+            _ = store.record(orderId: "SW-AUTH-1", amount: "1.00", currency: "EUR", authorization: true)
+            throw answer
+        }
+        _ = try await authorize(controller)
+        _ = store.complete(orderId: "SW-AUTH-1", reference: "800000000001", state: .completed, status: "116")
+        answer = HiPayError.api(code: 3010004, message: "This order has already been paid")
+
+        do {
+            _ = try await authorize(controller)
+            XCTFail("expected the refusal")
+        } catch HiPayError.api(let code, _) {
+            XCTAssertEqual(code, 3010004)
+        }
+
+        XCTAssertEqual(controller.authorizations.map(\.orderId), ["SW-AUTH-1"])
+        let kept = try await hiPayPaymentRecovery(configuration: configuration).unresolvedPayments()
+        XCTAssertEqual(kept.map(\.orderId), ["SW-AUTH-1"])
+        XCTAssertEqual(kept.first?.status, "116")
+        XCTAssertEqual(kept.first?.referenceKnown, true)
+        XCTAssertFalse(controller.isProcessing)
+    }
+
     /// A refused option is checked before the order counts as sent: nothing is sent nor followed.
     func testAnInvalidOptionThrowsValidationAndNothingIsFollowed() async {
         let controller = controller { self.transaction("completed", status: "116") }
