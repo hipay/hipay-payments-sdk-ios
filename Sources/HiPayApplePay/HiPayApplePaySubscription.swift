@@ -39,9 +39,11 @@ public enum HiPayRecurringInterval: Sendable {
 
 /// The recurring instalment, `amount` per `intervalCount` `interval`s.
 ///
-/// Amounts are decimal strings with at most the currency's ISO 4217 decimals. `startDate` is the first
-/// payment and `endDate` the last, both `YYYY-MM-DD`, when the plan takes them; pass `nil`, never an
-/// empty string, when it does not.
+/// Amounts are decimal strings with at most the currency's ISO 4217 decimals. Dates are `YYYY-MM-DD`,
+/// when the plan takes them; pass `nil`, never an empty string, when it does not. `startDate` is the
+/// first payment; `endDate` is the end of the subscription, excluded: the last payment falls one
+/// interval before it. Twelve monthly payments from 2026-12-17 end on 2027-12-17 (last payment
+/// 2027-11-17), and the Apple Pay sheet reads 12 months.
 public struct HiPayRecurringBilling: Sendable {
     public var label: String
     public var amount: String
