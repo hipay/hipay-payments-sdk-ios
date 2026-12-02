@@ -94,7 +94,8 @@ final class HiPayApplePaySubscriptionTests: XCTestCase {
     func testNeitherPrintNorDumpRevealsTheTokenOrTheUrls() {
         let mandate = HiPayRecurringMandate(
             token: "SECRET-TOKEN", brand: "VISA", domesticNetwork: nil, paymentProduct: "visa",
-            maskedPan: "411111******1111", expiryMonth: "12", expiryYear: "2030", transactionReference: "800000000001"
+            maskedPan: "411111******1111", expiryMonth: "12", expiryYear: "2030", transactionReference: "800000000001",
+            regularStartDate: "2026-11-20", trialStartDate: "2026-10-20", trialEndDate: "2026-11-20"
         )
         var dumped = ""
         dump(mandate, to: &dumped)
@@ -102,6 +103,9 @@ final class HiPayApplePaySubscriptionTests: XCTestCase {
         XCTAssertFalse("\(mandate)".contains("SECRET-TOKEN"))
         XCTAssertFalse(dumped.contains("SECRET-TOKEN"), dumped)
         XCTAssertTrue(dumped.contains("411111******1111"))
+        // The schedule is printed and dumped: the backend and the logs need it, it is no secret.
+        XCTAssertTrue("\(mandate)".contains("regularStartDate: 2026-11-20"))
+        XCTAssertTrue(dumped.contains("2026-10-20"))
 
         var terms = terms(plan: .simple)
         terms.tokenNotificationURL = "https://example.com/notify?key=SECRET-KEY"
