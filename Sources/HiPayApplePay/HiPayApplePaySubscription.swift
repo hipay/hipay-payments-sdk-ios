@@ -145,6 +145,10 @@ extension HiPayRecurringTerms: CustomStringConvertible, CustomDebugStringConvert
 /// `paymentProduct` is the product to use for the first payment, when the backend places it, and for
 /// every next instalment. `transactionReference` is the first payment's reference; absent when the SDK
 /// placed no payment or when its response was lost.
+///
+/// The schedule the sheet showed, as `yyyy-MM-dd`, for the backend to charge on: `regularStartDate` is the
+/// first regular instalment (the trial end, the start you set, or the day of the enrolment);
+/// `trialStartDate` and `trialEndDate` bound the trial, `nil` without one.
 public struct HiPayRecurringMandate: Sendable {
     public let token: String
     public let brand: String?
@@ -154,6 +158,9 @@ public struct HiPayRecurringMandate: Sendable {
     public let expiryMonth: String?
     public let expiryYear: String?
     public let transactionReference: String?
+    public let regularStartDate: String?
+    public let trialStartDate: String?
+    public let trialEndDate: String?
 }
 
 extension HiPayRecurringMandate: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
@@ -162,7 +169,9 @@ extension HiPayRecurringMandate: CustomStringConvertible, CustomDebugStringConve
         "HiPayRecurringMandate(brand: \(brand ?? "nil"), domesticNetwork: \(domesticNetwork ?? "nil"), "
             + "paymentProduct: \(paymentProduct), maskedPan: \(maskedPan ?? "nil"), "
             + "expiry: \(expiryMonth ?? "nil")/\(expiryYear ?? "nil"), "
-            + "transactionReference: \(transactionReference ?? "nil"), token: <redacted>)"
+            + "transactionReference: \(transactionReference ?? "nil"), "
+            + "regularStartDate: \(regularStartDate ?? "nil"), trialStartDate: \(trialStartDate ?? "nil"), "
+            + "trialEndDate: \(trialEndDate ?? "nil"), token: <redacted>)"
     }
 
     public var debugDescription: String { description }
@@ -174,6 +183,8 @@ extension HiPayRecurringMandate: CustomStringConvertible, CustomDebugStringConve
             "token": "<redacted>", "brand": brand as Any, "domesticNetwork": domesticNetwork as Any,
             "paymentProduct": paymentProduct, "maskedPan": maskedPan as Any, "expiryMonth": expiryMonth as Any,
             "expiryYear": expiryYear as Any, "transactionReference": transactionReference as Any,
+            "regularStartDate": regularStartDate as Any, "trialStartDate": trialStartDate as Any,
+            "trialEndDate": trialEndDate as Any,
         ], displayStyle: .struct)
     }
 }
@@ -367,7 +378,10 @@ private extension HiPayRecurringMandate {
             maskedPan: kmp.pan,
             expiryMonth: kmp.expiryMonth,
             expiryYear: kmp.expiryYear,
-            transactionReference: kmp.transactionReference
+            transactionReference: kmp.transactionReference,
+            regularStartDate: kmp.regularStartDate,
+            trialStartDate: kmp.trialStartDate,
+            trialEndDate: kmp.trialEndDate
         )
     }
 }
