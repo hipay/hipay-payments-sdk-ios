@@ -213,6 +213,8 @@ public struct HiPayCardEntryView: View {
                         }
                         .accessibilityLabel(loc(.labelExpiry))
                         .accessibilityIdentifier("hipay.card.expiry")
+                    // Each error sits under its own field, inside its column.
+                    errorSlot(controller.expiryError, id: "hipay.card.error.expiry")
                 }
                 .accessibilitySortPriority(order(2))
 
@@ -255,12 +257,10 @@ public struct HiPayCardEntryView: View {
                         .onChange(of: controller.isCvcRequired) { isRequired in
                             if !isRequired { showCvvInfo = false }
                         }
+                    errorSlot(controller.cvcError, id: "hipay.card.error.cvc")
                 }
                 .accessibilitySortPriority(order(1))
             }
-            // Expiry/CVV errors full width below the row (11.2), between the fields and the info.
-            errorSlot(controller.expiryError, id: "hipay.card.error.expiry")
-            errorSlot(controller.cvcError, id: "hipay.card.error.cvc")
             // CVV help as a full-width inline text (no popover, 11.2), toggled by the "ⓘ".
             if controller.isCvcRequired && showCvvInfo {
                 Text(loc(.cvvTooltip))
