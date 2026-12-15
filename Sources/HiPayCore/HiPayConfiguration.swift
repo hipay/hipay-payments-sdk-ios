@@ -33,7 +33,7 @@ public struct HiPayConfiguration: @unchecked Sendable {
 }
 
 extension HiPayConfiguration {
-    /// Internal bridge to the KMP config — never exposed to merchants (D4). Carries the same shared
+    /// Internal bridge to the KMP config — never exposed to merchants. Carries the same shared
     /// ``settings`` so the language preference is one instance across the whole SDK.
     package var kmpConfig: HiPayConfig {
         HiPayConfig(

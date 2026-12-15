@@ -29,7 +29,7 @@ public enum HiPayThreeDSMode {
 ///
 /// v1 accepted limit (documented threat model): the controller lives in the
 /// host process memory; binary isolation of the card path is the post-v1
-/// PCI-DSS step (FR18).
+/// PCI-DSS step.
 @MainActor
 public final class HiPayCardEntryController: ObservableObject {
 
@@ -1071,7 +1071,7 @@ public final class HiPayCardEntryController: ObservableObject {
 
     /// `.externalBrowser` return detection (story 11.16): external Safari gives no callback, so when
     /// the app returns to the foreground we wait a moment for a possible `resume3DS`, then RECONCILE
-    /// with the authoritative server state (FR9) — the user may have completed 3DS without the app
+    /// with the authoritative server state — the user may have completed 3DS without the app
     /// receiving the redirect. Never assume an abort: query `getTransaction` and return the real
     /// outcome (COMPLETED if captured, else the FORWARDING tx = genuinely not completed).
     private func armExternalAbortWatcher() {
