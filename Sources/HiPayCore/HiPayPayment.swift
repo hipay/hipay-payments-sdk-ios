@@ -31,6 +31,8 @@ public final class HiPayPayment {
     ///   rejects the stored token as unusable, the error surfaces as
     ///   `HiPayError.cardNoLongerValid`.
     /// - Parameter options: optional gateway parameters for this order — see ``HiPayOrderOptions``.
+    /// - Parameter operation: `.sale` (default) or `.authorization`, which your backend then captures
+    ///   or cancels. A lost response or a gateway `5xx` throws: reconcile by `orderId`.
     public func requestCardOrder(
         orderId: String,
         amount: String,
@@ -45,8 +47,85 @@ public final class HiPayPayment {
         customer: HiPayCustomerInfo? = nil,
         shipping: HiPayCustomerInfo? = nil,
         oneClick: Bool = false,
-        options: HiPayOrderOptions? = nil
+        options: HiPayOrderOptions? = nil,
+        operation: HiPayOperation = .sale
     ) async throws -> HiPayTransaction {
+        try await requestCardOrder(
+            orderId: orderId,
+            amount: amount,
+            currency: currency,
+            description: description,
+            language: language,
+            cardToken: cardToken,
+            paymentProduct: paymentProduct,
+            redirectScheme: redirectScheme,
+            authenticationIndicator: authenticationIndicator,
+            signature: signature,
+            customer: customer,
+            shipping: shipping,
+            oneClick: oneClick,
+            options: options,
+            operation: operation.kmp
+        )
+    }
+
+    /// The same order with its `operation`: the card controller's `authorize(...)` places an
+    /// `Authorization` through it.
+    package func requestCardOrder(
+        orderId: String,
+        amount: String,
+        currency: String,
+        description: String,
+        language: String,
+        cardToken: String,
+        paymentProduct: String,
+        redirectScheme: String,
+        authenticationIndicator: Int,
+        signature: String?,
+        customer: HiPayCustomerInfo?,
+        shipping: HiPayCustomerInfo?,
+        oneClick: Bool,
+        options: HiPayOrderOptions?,
+        operation: HiPayPayments.Operation
+    ) async throws -> HiPayTransaction {
+        let order = try Self.cardOrder(
+            orderId: orderId, amount: amount, currency: currency, description: description,
+            language: language, cardToken: cardToken, paymentProduct: paymentProduct,
+            redirectScheme: redirectScheme, authenticationIndicator: authenticationIndicator,
+            customer: customer, shipping: shipping, oneClick: oneClick, options: options,
+            operation: operation
+        )
+        do {
+            return HiPayTransaction(try await gateway.requestNewOrder(order: order, signature: signature))
+        } catch {
+            // One-click: recognize the definitive invalid-token verdict via the KMP
+            // classifier — single-sourced logic, kept out of the facade.
+            if oneClick,
+               let kotlin = (error as NSError).userInfo["KotlinException"] as? HiPayException,
+               let invalid = SavedCardPaymentKt.cardNoLongerValidOrNull(error: kotlin) {
+                throw HiPayError.from(kotlin: invalid)
+            }
+            throw HiPayError.from(error)
+        }
+    }
+
+    /// The order `requestCardOrder` sends, built without any network call.
+    package static func cardOrder(
+        orderId: String,
+        amount: String,
+        currency: String,
+        description: String,
+        language: String,
+        cardToken: String,
+        paymentProduct: String,
+        redirectScheme: String,
+        authenticationIndicator: Int,
+        customer: HiPayCustomerInfo?,
+        shipping: HiPayCustomerInfo?,
+        oneClick: Bool,
+        options: HiPayOrderOptions?,
+        operation: HiPayPayments.Operation
+    ) throws -> OrderRequest {
         // Built from the shared Kotlin contract, never from a Swift copy of the host: the parser on
         // the return side reads the same constant, and a divergence would mean the browser comes back
         // to a URL nothing handles — the payment would never resume, silently.
@@ -61,7 +140,7 @@ public final class HiPayPayment {
             pendingUrl: "\(base)/pending",
             exceptionUrl: "\(base)/exception",
             cancelUrl: "\(base)/cancel",
-            operation: .sale,
+            operation: operation,
             currency: currency,
             language: language,
             customerId: nil,
@@ -75,18 +154,7 @@ public final class HiPayPayment {
             oneClick: oneClick
         )
         if let options { _ = order.withOptions(options: try options.kmp) }
-        do {
-            return HiPayTransaction(try await gateway.requestNewOrder(order: order, signature: signature))
-        } catch {
-            // One-click: recognize the definitive invalid-token verdict via the KMP
-            // classifier — single-sourced logic, kept out of the facade.
-            if oneClick,
-               let kotlin = (error as NSError).userInfo["KotlinException"] as? HiPayException,
-               let invalid = SavedCardPaymentKt.cardNoLongerValidOrNull(error: kotlin) {
-                throw HiPayError.from(kotlin: invalid)
-            }
-            throw HiPayError.from(error)
-        }
+        return order
     }
 
     /// Fetches the current transaction state — the ONLY trusted way to read
