@@ -19,7 +19,7 @@ public enum HiPayError: Error, Sendable {
 
 extension HiPayError {
     /// Maps a Kotlin exception (crossing the ObjC boundary as NSError) to the
-    /// Swift error surface. Internal to the facade (D4).
+    /// Swift error surface. Internal to the facade: merchants never see the Kotlin exception.
     package static func from(_ error: Error) -> HiPayError {
         let nsError = error as NSError
         guard let kotlin = nsError.userInfo["KotlinException"] as? HiPayException else {
