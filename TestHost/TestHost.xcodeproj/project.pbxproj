@@ -114,6 +114,7 @@
 			packageProductDependencies = (
 				AA0000000000000000000031 /* HiPayCard */,
 				AA0000000000000000000032 /* HiPayCore */,
+				AA0000000000000000000033 /* HiPayApplePay */,
 			);
 			productName = HiPayCardTests;
 			productReference = AA00000000000000000000A2 /* HiPayCardTests.xctest */;
@@ -321,6 +322,10 @@
 		AA0000000000000000000032 /* HiPayCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = HiPayCore;
+		};
+		AA0000000000000000000033 /* HiPayApplePay */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = HiPayApplePay;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

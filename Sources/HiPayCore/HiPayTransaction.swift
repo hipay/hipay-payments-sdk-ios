@@ -10,12 +10,12 @@ public enum HiPayTransactionState: Sendable {
     case error
 }
 
-/// Transaction snapshot handed to the host (FR5) — pure Swift (D4).
+/// Transaction snapshot handed to the host — pure Swift, no Kotlin type exposed.
 public struct HiPayTransaction: Sendable {
     public let state: HiPayTransactionState
     public let transactionReference: String?
     /// Non-nil when `state == .forwarding`: open it (browser / SFSafariViewController)
-    /// and wait for the return deep link. The SDK never opens UI itself (FR7).
+    /// and wait for the return deep link. The SDK never opens UI itself.
     public let forwardUrl: URL?
     public let status: String?
     public let reason: String?

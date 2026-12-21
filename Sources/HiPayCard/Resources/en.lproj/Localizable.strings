@@ -17,7 +17,7 @@
 "ERROR_INVALID_NUMBER" = "Invalid card number";
 "ERROR_INCOMPLETE_NUMBER" = "Card number is incomplete";
 "ERROR_INVALID_EXPIRY" = "Invalid expiry date";
-"ERROR_EXPIRED" = "This card has expired";
+"ERROR_EXPIRED" = "Card expired";
 "ERROR_INVALID_CVV" = "Invalid CVV";
 "ERROR_INCOMPLETE_CVV" = "CVV is incomplete";
 "ERROR_HOLDER_TOO_LONG" = "Cardholder name is too long";

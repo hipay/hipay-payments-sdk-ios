@@ -2,7 +2,7 @@ import Foundation
 import HiPayPayments
 
 /// Redirect outcome carried by the return deep link — informational only:
-/// confirm the final state via `HiPayPayment.getTransaction` (FR9).
+/// confirm the final state via `HiPayPayment.getTransaction`.
 public enum HiPayCallbackStatus: Sendable {
     case accept
     case decline
@@ -11,7 +11,7 @@ public enum HiPayCallbackStatus: Sendable {
     case cancel
 }
 
-/// Typed result of a parsed return deep link (FR8).
+/// Typed result of a parsed return deep link.
 public struct HiPayCallbackResult: Sendable {
     public let orderId: String
     public let status: HiPayCallbackStatus

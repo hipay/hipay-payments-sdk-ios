@@ -9,7 +9,7 @@
 //  `resolveApplePayEligibility` — so the sheet behaves identically here and on Compose Multiplatform.
 //  Nothing about the flow lives in Swift: no PassKit here, no tokenization, no order building.
 //
-//  D4: merchants see only these Swift types; the Kotlin models never cross into host code.
+//  Merchants see only these Swift types; the Kotlin models never cross into host code.
 //
 
 import Foundation
@@ -89,6 +89,24 @@ extension HiPayApplePayConfiguration: CustomStringConvertible, CustomDebugString
     }
 
     public var debugDescription: String { description }
+}
+
+extension HiPayApplePayConfiguration {
+    /// The account Apple Pay orders are placed with, to follow Apple Pay authorizations through the
+    /// recovery API: the dedicated ``applePayUsername`` when set, with the card account password.
+    ///
+    /// - Parameters:
+    ///   - configuration: the card account configuration.
+    /// - Returns: the dedicated Apple Pay account, or `configuration` when ``applePayUsername`` is nil or blank.
+    public func recoveryConfiguration(for configuration: HiPayConfiguration) -> HiPayConfiguration {
+        let account = HiPayApplePayConfigKt.hiPayApplePayAccountConfig(config: configuration.kmpConfig, applePayConfig: kmp)
+        return HiPayConfiguration(
+            username: account.username,
+            password: account.password,
+            environment: configuration.environment,
+            settings: configuration.settings
+        )
+    }
 }
 
 // MARK: - Order
@@ -239,13 +257,17 @@ public enum HiPayApplePayPayment {
         )
     }
 
-    /// Presents the Apple Pay sheet and runs the payment.
+    /// Presents the Apple Pay sheet and pays the order (`Sale`). The networks offered are resolved at
+    /// each call, so the sheet never shows one the account has stopped accepting.
     ///
-    /// A second call while one is in flight fails immediately without presenting a second sheet, so a
-    /// double tap cannot create two orders.
-    ///
-    /// The routable networks are resolved here rather than passed in, so the sheet can never offer a
-    /// network the account has stopped accepting since the button was drawn.
+    /// - Parameters:
+    ///   - configuration: the HiPay account credentials and environment.
+    ///   - applePay: the merchant's Apple Pay settings.
+    ///   - order: the order to pay, signed by your backend.
+    ///   - customerCountry: the customer's ISO country, optional; it narrows the networks offered.
+    /// - Returns: the outcome; a closed sheet is `.cancelled`, not an error.
+    /// - Throws: ``HiPayError`` for invalid input, a gateway refusal, or a payment already in progress
+    ///   (a double tap never opens a second sheet).
     public static func pay(
         configuration: HiPayConfiguration,
         applePay: HiPayApplePayConfiguration,
@@ -275,6 +297,52 @@ public enum HiPayApplePayPayment {
         }
     }
 
+    /// Presents the Apple Pay sheet and places an `Authorization` order, without capture: your backend
+    /// captures or cancels it later with its private credentials. Same sheet, checks and outcomes as
+    /// ``pay(configuration:applePay:order:customerCountry:)``; no token is returned.
+    ///
+    /// - Parameters:
+    ///   - configuration: the HiPay account credentials and environment.
+    ///   - applePay: the merchant's Apple Pay settings.
+    ///   - order: the order to authorize, signed by your backend.
+    ///   - customerCountry: the customer's ISO country, optional; it narrows the networks offered.
+    /// - Returns: the outcome; on `.completed`, the transaction `status` is `116` once authorized.
+    /// - Throws: ``HiPayError`` for invalid input, a payment already in progress, or a gateway refusal.
+    ///   Follow the order through the recovery API on
+    ///   ``HiPayApplePayConfiguration/recoveryConfiguration(for:)``.
+    public static func authorize(
+        configuration: HiPayConfiguration,
+        applePay: HiPayApplePayConfiguration,
+        order: HiPayApplePayOrder,
+        customerCountry: String? = nil
+    ) async throws -> HiPayApplePayOutcome {
+        // Outside the do/catch: it already throws a mapped HiPayError, which HiPayError.from would
+        // erase. A rejected option fails before any call.
+        let kmpOrder = try order.kmp
+        if let authorizationRunner {
+            do {
+                return try await authorizationRunner(kmpOrder)
+            } catch {
+                throw HiPayError.from(error)
+            }
+        }
+        do {
+            // The shared flow checks the order and the configuration, then resolves the availability.
+            let authorization = try await ApplePayPresenter_iosKt.authorizeApplePayPayment(
+                config: configuration.kmpConfig,
+                applePayConfig: applePay.kmp,
+                order: kmpOrder,
+                customerCountry: customerCountry
+            )
+            return HiPayApplePayOutcome(authorization.result)
+        } catch {
+            throw HiPayError.from(error)
+        }
+    }
+
+    /// In-module test seam standing in for the sheet and the shared flow — nil in production.
+    static var authorizationRunner: ((ApplePayOrder) async throws -> HiPayApplePayOutcome)?
+
     private static func eligibility(
         _ configuration: HiPayConfiguration,
         _ currency: String,
@@ -295,9 +363,10 @@ public enum HiPayApplePayPayment {
     }
 }
 
-// MARK: - Bridges (internal to the package, D4)
+// MARK: - Bridges (internal: integrators only ever see the Swift types above)
 
-private extension HiPayApplePayConfiguration {
+// Internal, not private: the subscription entry points reuse them.
+extension HiPayApplePayConfiguration {
     var kmp: HiPayApplePayConfig {
         HiPayApplePayConfig(
             merchantIdentifier: merchantIdentifier,
@@ -320,7 +389,7 @@ private extension HiPayApplePayNetwork {
     }
 }
 
-private extension HiPayApplePayOrder {
+extension HiPayApplePayOrder {
     /// Throws when `options` is rejected — the validation is the shared Kotlin one, so a wallet order
     /// and a card order refuse exactly the same inputs.
     var kmp: ApplePayOrder {

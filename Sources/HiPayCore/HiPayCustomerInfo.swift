@@ -1,7 +1,7 @@
 import Foundation
 import HiPayPayments
 
-/// Optional customer / shipping details attached to an order (FR27, story 6.1).
+/// Optional customer / shipping details attached to an order.
 /// All fields are optional; a `nil` field is NOT sent.
 ///
 /// Field contract (mirrors the legacy mapper):
